@@ -1,5 +1,10 @@
 /* global browser */
-import { getOptions, setOptions, applyOptions, defaultOptions } from '../background.js'
+import { getOptions, setOptions, defaultOptions } from '../background.js'
+
+// Ask the background page to re-apply. Calling applyOptions() here would run in
+// the options document's own module instance, which does not know which option
+// sheet the background currently has registered.
+const applyOptions = () => browser.runtime.sendMessage({type: 'paxmod:applyOptions'});
 
 async function showOptions() {
   let options = await getOptions();

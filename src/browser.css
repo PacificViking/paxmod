@@ -22,11 +22,27 @@
     visibility: visible !important;
 }
 
+/* The periphery element (hosts the new-tab button) must not be taller than a
+ * tab row: any extra height becomes scrollable overflow in the wrapped list,
+ * which scroll-snap then parks a few px off after a drag or tab switch,
+ * leaving all rows vertically shifted. */
+#tabbrowser-arrowscrollbox-periphery,
+#tabbrowser-arrowscrollbox #tabs-newtab-button {
+    height: var(--tab-min-height) !important;
+    max-height: var(--tab-min-height) !important;
+}
+
 #tabbrowser-tabs {
     /* No padding, even when some tabs are pinned (see GH-88) */
     padding-inline: 0 !important;
 
     min-height: 0 !important;
+}
+
+#tabbrowser-arrowscrollbox {
+    /* Take the width remaining next to the pinned container */
+    flex: 1 !important;
+    min-width: 0 !important;
 }
 
 #tabbrowser-arrowscrollbox::part(scrollbox-clip) {
@@ -64,9 +80,6 @@
 
 .tabbrowser-tab {
     font: var(--paxmod-font) !important;
-    width: var(--paxmod-tab-size) !important;
-    min-width: var(--paxmod-min-tab-size) !important;
-    max-width: var(--paxmod-max-tab-size) !important;
     left: 0 !important;
 
     /* Explicit min-height rule is only needed for non-Proton UI */
@@ -87,6 +100,15 @@
 .tabbrowser-tab .tab-label-container {
     /* Unset fixed label height to allow smaller tab min height */
     height: initial !important;
+}
+
+.tabbrowser-tab .tab-content {
+    /* Native sizes this as calc(--tab-min-height + 2 * --tab-margin-block),
+     * which overflows the fixed-height tab. Any such overflow becomes
+     * scrollable slack in the wrapped tab list, and scroll-snap then parks
+     * the rows a few px off after a drag. Contain it to the tab. */
+    height: 100% !important;
+    min-height: 0 !important;
 }
 
 .tabbrowser-tab .tab-secondary-label {
@@ -111,12 +133,36 @@
     min-width: 0 !important;
 }
 
-/* Need specific selector here to overrule !important from browser style */
-#navigator-toolbox #tabbrowser-tabs > #tabbrowser-arrowscrollbox > .tabbrowser-tab[pinned] {
+/* Pinned tabs live in their own container (#pinned-tabs-container, itself an
+ * arrowscrollbox) that sits to the left of the wrapped tab rows. Keep it
+ * compact instead of letting the unpinned scrollbox squeeze it to zero width
+ * (which made pinned tabs overlap the first tab row). */
+#pinned-tabs-container {
+    flex: none !important;
+    align-self: flex-start !important;
+}
+
+#pinned-tabs-container .tabbrowser-tab[pinned] {
     flex-grow: 0 !important;
-    width: initial !important;
-    min-width: initial !important;
-    position: initial !important;
+}
+
+/* The configured tab size applies to UNPINNED tabs only -- a pinned tab has to
+ * keep its intrinsic icon width. Upstream did this with a
+ * `#tabbrowser-tabs > #tabbrowser-arrowscrollbox > .tabbrowser-tab[pinned]`
+ * reset, which silently stopped matching once Firefox moved pinned tabs into
+ * #pinned-tabs-container; pinned tabs then inherited --paxmod-min-tab-size
+ * (150px by default) and the pinned strip ballooned. */
+.tabbrowser-tab:not([pinned]) {
+    width: var(--paxmod-tab-size) !important;
+    min-width: var(--paxmod-min-tab-size) !important;
+    max-width: var(--paxmod-max-tab-size) !important;
+}
+
+#pinned-tabs-container::part(scrollbutton-up),
+#pinned-tabs-container::part(scrollbutton-down),
+#pinned-tabs-container::part(overflow-start-indicator),
+#pinned-tabs-container::part(overflow-end-indicator) {
+    display: none !important;
 }
 
 /* Hide tab close button by default... */

@@ -1,0 +1,19 @@
+{
+    "enableIconColors": true,
+    "displayNewtab": true,
+    "displayTitlebar": false,
+    "displayPlaceholders": false,
+    "displayCloseButton": true,
+    "forceCompact": true,
+    "font": "",
+    "tabSize": 50,
+    "minTabSize": 50,
+    "maxTabSize": 50,
+    "minTabHeight": 29,
+    "maxTabRows": 2,
+    "fitLightness": false,
+    "minLightness": 59,
+    "maxLightness": 100,
+    "userCSS": "",
+    "userCSSCode": ""
+}
