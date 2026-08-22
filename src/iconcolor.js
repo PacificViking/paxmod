@@ -83,8 +83,10 @@ function dominantColor(img, minLightness, maxLightness) {
     let sv = saturationAndValue(rgb);
     let s = sv[0];
     let v = sv[1];
-    // Skip transparent, dark and greyish tones
-    if (a < 0.9 || s < 0.2 || v < 0.2) {
+    // Skip transparent, dark and greyish tones. Alpha from getImageData is
+    // 0-255: comparing against 0.9 only ever skipped fully transparent
+    // pixels, so faint glows counted at full weight.
+    if (a < 230 || s < 0.2 || v < 0.2) {
       continue;
     }
     freqs[rgb] = freqs[rgb] ? (freqs[rgb] + 1) : 1;

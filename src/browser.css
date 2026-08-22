@@ -22,18 +22,21 @@
     visibility: visible !important;
 }
 
+/* The periphery element (hosts the new-tab button) must not be taller than a
+ * tab row: any extra height becomes scrollable overflow in the wrapped list,
+ * which scroll-snap then parks a few px off after a drag or tab switch,
+ * leaving all rows vertically shifted. */
+#tabbrowser-arrowscrollbox-periphery,
+#tabbrowser-arrowscrollbox #tabs-newtab-button {
+    height: var(--tab-min-height) !important;
+    max-height: var(--tab-min-height) !important;
+}
+
 #tabbrowser-tabs {
     /* No padding, even when some tabs are pinned (see GH-88) */
     padding-inline: 0 !important;
 
     min-height: 0 !important;
-}
-
-#tabbrowser-arrowscrollbox::part(scrollbox-clip) {
-    /* Required, so the scrollbox always shows all tabs */
-    display: block !important;
-    /* Fix vertical grow of container (GH-96) */
-    contain: none !important;
 }
 
 #tabbrowser-arrowscrollbox::part(scrollbutton-up),
@@ -57,16 +60,12 @@
     scrollbar-width: thin !important;
     scrollbar-color: var(--toolbarbutton-active-background) transparent;
     scroll-snap-type: y mandatory !important;
-    scroll-snap-stop: always !important;
 }
 
 /********** Single tab **********/
 
 .tabbrowser-tab {
     font: var(--paxmod-font) !important;
-    width: var(--paxmod-tab-size) !important;
-    min-width: var(--paxmod-min-tab-size) !important;
-    max-width: var(--paxmod-max-tab-size) !important;
     left: 0 !important;
 
     /* Explicit min-height rule is only needed for non-Proton UI */
@@ -77,16 +76,32 @@
      * offsets after closing some tabs */
     transition-duration: .1ms !important;
     scroll-snap-align: start !important;
+    scroll-snap-stop: always !important;
     scroll-margin: var(--tab-min-height) !important;
 }
 
 .tabbrowser-tab[dragtarget=""] {
     opacity: 0;
+    /* Keep the dragged tab IN FLOW. Native tabs.css pulls it out with
+     * position:absolute, which reflows every later tab one slot toward the
+     * start. With pinned and unpinned tabs now visually contiguous, that shift
+     * slides an unpinned tab under the cursor, and native handle_drop then
+     * reads a pinned-tab drag as an unpin. */
+    position: relative !important;
 }
 
 .tabbrowser-tab .tab-label-container {
     /* Unset fixed label height to allow smaller tab min height */
     height: initial !important;
+}
+
+.tabbrowser-tab .tab-content {
+    /* Native sizes this as calc(--tab-min-height + 2 * --tab-margin-block),
+     * which overflows the fixed-height tab. Any such overflow becomes
+     * scrollable slack in the wrapped tab list, and scroll-snap then parks
+     * the rows a few px off after a drag. Contain it to the tab. */
+    height: 100% !important;
+    min-height: 0 !important;
 }
 
 .tabbrowser-tab .tab-secondary-label {
@@ -111,12 +126,28 @@
     min-width: 0 !important;
 }
 
-/* Need specific selector here to overrule !important from browser style */
-#navigator-toolbox #tabbrowser-tabs > #tabbrowser-arrowscrollbox > .tabbrowser-tab[pinned] {
+#pinned-tabs-container .tabbrowser-tab[pinned] {
     flex-grow: 0 !important;
-    width: initial !important;
-    min-width: initial !important;
-    position: initial !important;
+}
+
+/* The configured tab size applies to UNPINNED tabs only -- a pinned tab has to
+ * keep its intrinsic icon width. Upstream did this with a
+ * `#tabbrowser-tabs > #tabbrowser-arrowscrollbox > .tabbrowser-tab[pinned]`
+ * reset, which silently stopped matching once Firefox moved pinned tabs into
+ * #pinned-tabs-container; pinned tabs then inherited --paxmod-min-tab-size
+ * (150px by default) and the pinned strip ballooned. With both containers
+ * dissolved below, the generic rule would reach pinned tabs directly. */
+.tabbrowser-tab:not([pinned]) {
+    width: var(--paxmod-tab-size) !important;
+    min-width: var(--paxmod-min-tab-size) !important;
+    max-width: var(--paxmod-max-tab-size) !important;
+}
+
+#pinned-tabs-container::part(scrollbutton-up),
+#pinned-tabs-container::part(scrollbutton-down),
+#pinned-tabs-container::part(overflow-start-indicator),
+#pinned-tabs-container::part(overflow-end-indicator) {
+    display: none !important;
 }
 
 /* Hide tab close button by default... */
@@ -146,4 +177,63 @@
 .titlebar-spacer[type="pre-tabs"] {
     max-width: var(--paxmod-titlebar-placeholders) !important;
     border: none !important;
+}
+
+/********** EXPERIMENT: continuous pinned + unpinned flow **********/
+/* Firefox puts pinned tabs in #pinned-tabs-container, a *sibling* of
+ * #tabbrowser-arrowscrollbox. Because only the latter wraps, every row starts
+ * to the right of the pinned tabs and the block underneath them is unusable.
+ *
+ * Dissolve both containers (and their shadow scrollbox/slot boxes) with
+ * display:contents so pinned and unpinned tabs become flex items of
+ * #tabbrowser-tabs itself, which now does the wrapping. Requires the API
+ * experiment to set part="items-wrapper" on BOTH slots. */
+#tabbrowser-tabs {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    /* containing block for the absolutely positioned drop indicator */
+    position: relative !important;
+    align-content: flex-start !important;
+    max-height: calc(var(--tab-min-height) * var(--paxmod-max-tab-rows)) !important;
+    overflow-y: auto !important;
+    scrollbar-width: thin !important;
+    scrollbar-color: var(--toolbarbutton-active-background) transparent;
+    scroll-snap-type: y mandatory !important;
+}
+
+#pinned-tabs-container,
+#tabbrowser-arrowscrollbox {
+    display: contents !important;
+}
+
+/* Both the shadow scrollbox AND the slot must be dissolved. Do NOT drop the
+ * items-wrapper rules on the theory that a <slot> is display:contents by
+ * default -- chrome://global/skin/arrowscrollbox.css (linked inside the shadow
+ * root) gives it a box. Removing them collapses everything to a single
+ * horizontally-overflowing row; measured 2026-08-21 on 154.0a1: slot
+ * clientW=647 inside a 518px window, rowTops=[0]. */
+#pinned-tabs-container::part(scrollbox),
+#tabbrowser-arrowscrollbox::part(scrollbox),
+#pinned-tabs-container::part(items-wrapper),
+#tabbrowser-arrowscrollbox::part(items-wrapper) {
+    display: contents !important;
+}
+
+#pinned-tabs-container::part(scrollbutton-up),
+#pinned-tabs-container::part(scrollbutton-down),
+#pinned-tabs-container::part(overflow-start-indicator),
+#pinned-tabs-container::part(overflow-end-indicator) {
+    display: none !important;
+}
+
+/* The drop indicator is an in-flow child of #tabbrowser-tabs sitting between
+ * the pinned container and the arrowscrollbox, so dissolving the containers
+ * moved its static origin to just after the last pinned tab. Take it out of
+ * flow and anchor it to the strip, which is what _animateTabMove now measures
+ * translate() against. */
+*|*.tab-drop-indicator {
+    position: absolute !important;
+    inset-inline-start: 0 !important;
+    top: 0 !important;
+    margin: 0 !important;
 }

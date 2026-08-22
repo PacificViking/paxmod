@@ -2,13 +2,23 @@
 #
 # $ version=min make version build release -s
 
-.PHONY: build
+.PHONY: build stamp
 
 version_old != sed -n -E 's/.*"version":\s*"([0-9.]+)".*/\1/p' src/manifest.json
 version ?= $(version_old)
 ifeq ($(version), min)
 version != awk -F. -v OFS=. '$$NF++' <<< "$(version_old)"
 endif
+
+# Substitute the version into every *.template without committing or tagging.
+# Use this for working-tree builds so an installed xpi is distinguishable in
+# about:addons; `make version` is still the real release path.
+stamp:
+	@echo "stamp $(version_old) -> $(version)"
+	shopt -s globstar; for fn in **/*.template; do \
+	    fn_orig="$${fn:0:-9}"; \
+	    sed -E -e 's/\{\{\$$version\}\}/$(version)/g' "$$fn" > "$$fn_orig"; \
+	done
 
 version:
 	@echo "version $(version_old) -> $(version)"
