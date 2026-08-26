@@ -3,3 +3,5 @@ TODO
 NOTES
 play/
 build/
+test/vm/out/
+__pycache__/

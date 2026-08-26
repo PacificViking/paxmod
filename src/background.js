@@ -31,12 +31,25 @@ let cachedOptions = {};
 let currentOptionsSheet = '';
 let iconSheets = new Map();
 
+// btoa() only accepts Latin-1. Option values are free text (custom CSS, font
+// names), so encode to UTF-8 bytes first or a single emoji breaks every
+// subsequent applyOptions().
+function b64(str) {
+  let bytes = new TextEncoder().encode(str);
+  let out = '';
+  // chunked: spreading a large array into fromCharCode can overflow the stack
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(out);
+}
+
 function makeDynamicSheet(options) {
   // User options are applied via a dynamic stylesheet. Doesn't look elegant
   // but keeps the API small.
   let rules = `
     @import url('${options.userCSS}');
-    @import url('data:text/css;base64,${btoa(options.userCSSCode)}');
+    @import url('data:text/css;base64,${b64(options.userCSSCode)}');
     @namespace url('http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul');
     #navigator-toolbox {
       ${options.font ? `--paxmod-font: ${options.font};` : ''}
@@ -44,12 +57,12 @@ function makeDynamicSheet(options) {
       --paxmod-min-tab-size: ${options.minTabSize}px;
       --paxmod-max-tab-size: ${options.maxTabSize}px;
       --tab-min-height: ${options.minTabHeight}px !important;
-      --paxmod-max-tab-rows: ${options.maxTabRows} !important;
+      --paxmod-max-tab-rows: ${Math.max(1, parseInt(options.maxTabRows, 10) || 1)} !important;
       --paxmod-display-newtab: ${options.displayNewtab ? '-webkit-box' : 'none'};
       --paxmod-titlebar-display: ${options.displayTitlebar ? '-webkit-box' : 'none'};
       --paxmod-titlebar-placeholders: ${options.displayPlaceholders ? '1000px' : '0px'};
       --paxmod-display-close-button: ${options.displayCloseButton ? '-webkit-box' : 'none'};
-      ${options.forceCompact && '--proton-tab-block-margin: 0; --tab-block-margin: 0;'}
+      ${options.forceCompact && '--proton-tab-block-margin: 0; --tab-block-margin: 0; --tab-margin-block: 0;'}
     }
     ${options.forceCompact && `
       .tabbrowser-tab {
@@ -65,7 +78,7 @@ function makeDynamicSheet(options) {
 
   // CSS rules are base64-encoded because the native StyleSheetService API
   // can't handle some special chars.
-  return `data:text/css;base64,${btoa(rules)}`;
+  return `data:text/css;base64,${b64(rules)}`;
 }
 
 // Return a version of SVG `data:` URL `url` with specific dimensions
@@ -82,7 +95,7 @@ function patchSVGDataURL(url) {
   dom.documentElement.setAttribute('width', '64');
   dom.documentElement.setAttribute('height', '64');
   code = (new XMLSerializer()).serializeToString(dom);
-  return `data:image/svg+xml;base64,${btoa(code)}`;
+  return `data:image/svg+xml;base64,${b64(code)}`;
 }
 
 async function addIconColor(url, urlOrig = null) {
@@ -202,6 +215,7 @@ export function getBestLightnessOptions(theme) {
 async function startup() {
   if (!('paxmod' in browser && 'stylesheet' in browser)) {
     browser.tabs.create({url: browser.runtime.getURL('missing_api.html')});
+    return;
   }
 
   browser.stylesheet.load(globalSheet, 'AUTHOR_SHEET');
@@ -222,7 +236,10 @@ async function startup() {
   // avoid growing a large cache.
   browser.idle.setDetectionInterval(60 * 10);
   browser.idle.onStateChanged.addListener(async (state) => {
-    if (state === 'idle' && iconSheets.size > 1000 &&
+    // Sites with dynamic favicons (unread-count badges) mint a new data: URL
+    // per change, and each one becomes a permanent global stylesheet. 1000 was
+    // high enough that a long session could sit just under it for days.
+    if (state === 'idle' && iconSheets.size > 200 &&
         iconSheets.size > (await browser.tabs.query({})).length * 1.5) {
       removeAllIconColors();
       await addAllIconColors();
@@ -230,17 +247,35 @@ async function startup() {
   });
 }
 
-browser.runtime.onInstalled.addListener(details => {
-  if (details.reason === 'install') {
-    browser.tabs.create({url: browser.runtime.getManifest().homepage_url});
-  }
-});
+// This module is also imported by the options page, and ES modules are
+// instantiated per document -- so everything below must run ONLY in the real
+// background document. Otherwise every options-page load re-runs startup(),
+// registering another nsIWindowMediator listener (which unload() removes only
+// one of) and forking module state.
+let isBackground = document.URL === browser.runtime.getURL('background.html');
 
-browser.theme.onUpdated.addListener(async details => {
-  if ((await browser.storage.local.get('fitLightness')).fitLightness !== false) {
-    // Re-apply options, so the lightness settings fit the new theme
-    applyOptions();
-  }
-});
+if (isBackground) {
+  browser.runtime.onInstalled.addListener(details => {
+    if (details.reason === 'install') {
+      browser.tabs.create({url: browser.runtime.getManifest().homepage_url});
+    }
+  });
 
-startup();
+  browser.theme.onUpdated.addListener(async details => {
+    if ((await browser.storage.local.get('fitLightness')).fitLightness !== false) {
+      // Re-apply options, so the lightness settings fit the new theme
+      applyOptions();
+    }
+  });
+
+  // The options page asks the background to re-apply, rather than calling
+  // applyOptions() in its own module instance (which tracks a different
+  // currentOptionsSheet and would leak the background's sheet).
+  browser.runtime.onMessage.addListener(message => {
+    if (message && message.type === 'paxmod:applyOptions') {
+      applyOptions();
+    }
+  });
+
+  startup();
+}
