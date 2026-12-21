@@ -29,6 +29,11 @@ from `https://archive.mozilla.org/pub/firefox/nightly/<yyyy>/<mm>/<build>-mozill
 over `/opt/firefox-nightly` in the VM and run without `--update-nightly`.
 `result.json` records the `buildID` that was actually tested.
 
+The harness runs whatever binary `/opt/paxtest/ff_binary` names. Older
+Nightlies are kept beside the current one (`/opt/firefox-nightly-160`, ...),
+so to re-check a fix against one of them, write its `firefox` path into that
+file, run, and write `/opt/firefox-nightly/firefox` back.
+
 Artifacts land in `test/vm/out/` (gitignored): `result.json` (assertions),
 `diagnostics*.json` (Firefox internals probes), `*.png` (screenshots),
 `firefox-phase*.log`, `paxmod-warnings.txt`.

@@ -100,7 +100,8 @@ into Firefox Nightly inside a disposable VM, applies a reference
 configuration, and asserts multi-row layout, dynamic tab colors, drag-and-drop
 reordering (same row / across rows / pinned), and dragging tabs between
 windows. See `test/vm/README.md`. Last verified against Firefox Nightly
-160.0a1, build 20261022084508 (2026-10), with and without tab groups.
+164.0a1, build 20261221095020 (2026-12), with and without tab groups, and
+re-checked on 160.0a1 (20261022084508).
 
 To build the addon, run:
 
