@@ -23,7 +23,11 @@ It works in the new Proton UI and alongside any themes. You can configure the fo
   | --- | --- |
   | `xpinstall.signatures.required` | `false` [(Why?)](#why-cant-i-install-paxmod-as-a-verified-extension-through-mozilla) |
   | `extensions.experiments.enabled` | `true` |
-  | `browser.tabs.groups.enabled` | `false` (Does not work with drag-and-drop)|
+
+- Tab groups (`browser.tabs.groups.enabled`) no longer need to be disabled. Earlier
+  releases could not drag tabs with groups enabled; that was fixed for Firefox
+  Nightly 154 and is covered by the test suite. A group's label is drawn as a
+  flat block exactly one tab row tall (the *Min. tab height* setting).
 
 - Install Paxmod. (Download the `.xpi` file from [here](https://github.com/numirias/paxmod/releases/latest) and load it in Firefox.)
 
@@ -88,6 +92,17 @@ Use [web-ext](https://developer.mozilla.org/en-US/Add-ons/WebExtensions/Getting_
     web-ext run --firefox /usr/bin/firefox-nightly --firefox-profile dev-paxmod
 
 (Make sure you're in the project's root directory, and you're pointing to an existing Firefox binary.)
+
+### Automated testing
+
+`test/vm/` contains an automated acceptance harness that installs the addon
+into Firefox Nightly inside a disposable VM, applies a reference
+configuration, and asserts multi-row layout, dynamic tab colors, drag-and-drop
+reordering (same row / across rows / pinned), dragging tabs between
+windows, and, with more rows than fit, scrolling and drag-autoscroll. See
+`test/vm/README.md`. Last verified against Firefox Nightly
+164.0a1, build 20261221095020 (2026-12), with and without tab groups, and
+re-checked on 160.0a1 (20261022084508).
 
 To build the addon, run:
 
