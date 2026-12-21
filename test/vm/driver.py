@@ -222,6 +222,77 @@ return {
 """
 
 
+# --- overflow (--overflow): more tab rows than maxTabRows shows ---------------
+
+# The scrolling tab list: its client rect, scroll state, row tops, and which
+# tabs are fully inside the visible part. Tabs with no box (hidden, or in a
+# collapsed group) are left out.
+STRIP = r"""
+let win = Services.wm.getMostRecentWindow('navigator:browser');
+let t = win.document.getElementById('tabbrowser-tabs');
+let r = t.getBoundingClientRect();
+let boxed = [...win.gBrowser.tabs].map((x, i) => [i, x, x.getBoundingClientRect()])
+  .filter(([i, x, q]) => !x.hidden && q.width > 0 && q.height > 0);
+let tops = [...new Set(boxed.filter(([i, x]) => !x.pinned).map(([i, x, q]) => Math.round(q.top)))]
+  .sort((a, b) => a - b);
+let vis = boxed.filter(([i, x, q]) => q.top >= r.top - 1 && q.bottom <= r.bottom + 1)
+  .map(([i, x, q]) => [i, Math.round(q.top)]);
+return {scrollTop: t.scrollTop, scrollHeight: t.scrollHeight, clientHeight: t.clientHeight,
+        top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+        isx: win.mozInnerScreenX, isy: win.mozInnerScreenY,
+        selected: win.gBrowser.selectedTab._tPos, n: win.gBrowser.tabs.length,
+        rowTops: tops, pitch: tops.length > 1 ? tops[1] - tops[0] : 0, visible: vis,
+        clientWidth: t.clientWidth, scrollbarWidth: getComputedStyle(t).scrollbarWidth,
+        dragging: t.hasAttribute('paxmod-dragging')};
+"""
+
+TAB_RECT = r"""
+let win = Services.wm.getMostRecentWindow('navigator:browser');
+let r = win.gBrowser.tabs[arguments[0]].getBoundingClientRect();
+return {x: r.x, y: r.y, w: r.width, h: r.height,
+        sx: win.mozInnerScreenX + r.x + r.width / 2,
+        sy: win.mozInnerScreenY + r.y + r.height / 2};
+"""
+
+# Select tab arguments[0]; with arguments[1], multi-select the next tab too.
+SELECT_TABS = r"""
+let g = Services.wm.getMostRecentWindow('navigator:browser').gBrowser;
+g.clearMultiSelectedTabs();
+g.selectedTab = g.tabs[arguments[0]];
+if (arguments[1]) g.addToMultiSelectedTabs(g.tabs[arguments[0] + 1]);
+return g.multiSelectedTabsCount;
+"""
+
+# Everything paxmod's experiment hooks into, as seen from the chrome window.
+# Note Firefox's own arrowscrollbox already declares part="items-wrapper", so
+# an unpatched slot keeps that value; it is not a leftover.
+PATCH_STATE = r"""
+let win = Services.wm.getMostRecentWindow('navigator:browser');
+let tabsEl = win.document.getElementById('tabbrowser-tabs');
+let proto = Object.getPrototypeOf(tabsEl.tabDragAndDrop);
+let tabsProto = win.customElements.get('tabbrowser-tabs').prototype;
+let slot = win.document.querySelector('#tabbrowser-arrowscrollbox')
+  .shadowRoot.querySelector('scrollbox > slot');
+let tabs = [...win.gBrowser.tabs].filter(x => !x.pinned && !x.hidden);
+let tops = new Set(tabs.map(x => Math.round(x.getBoundingClientRect().top)));
+let r = tabs[tabs.length - 1].getBoundingClientRect();
+return {dndPatched: Object.prototype.hasOwnProperty.call(proto, '_getDropIndex_orig'),
+        dropIndexIsPaxmod: String(proto._getDropIndex).includes('rowAwareDropIndex'),
+        selectPatched: !!tabsProto._handleTabSelect_orig,
+        dragScroll: !!tabsEl._paxmodDragScroll,
+        part: slot ? slot.getAttribute('part') : 'NO-SLOT',
+        rows: tops.size, lastTab: [Math.round(r.width), Math.round(r.height)]};
+"""
+
+ADDON_TOGGLE = r"""
+let cb = arguments[arguments.length - 1];
+let {AddonManager} = ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs');
+AddonManager.getAddonByID(arguments[1])
+  .then(a => (arguments[0] ? a.enable() : a.disable()).then(() => a))
+  .then(a => cb({ok: true, active: a.isActive}), e => cb({ok: false, err: String(e)}));
+"""
+
+
 def log(*args):
     print('[driver]', *args, flush=True)
 
@@ -648,6 +719,291 @@ class Driver:
                    detail=bad or f'rect={box} style={st}')
 
 
+    # ---------- overflow: more rows than maxTabRows shows ----------
+
+    def strip(self):
+        return self.chrome(STRIP)
+
+    def tab_rect(self, i):
+        return self.chrome(TAB_RECT, [i])
+
+    def select_tabs(self, i, pair=False):
+        self.chrome(SELECT_TABS, [i, pair])
+        time.sleep(0.8)
+
+    def visible_rows(self, s):
+        """Indices of fully visible tabs, grouped by row, top row first."""
+        rows = {}
+        for i, top in s['visible']:
+            rows.setdefault(top, []).append(i)
+        return [rows[k] for k in sorted(rows)]
+
+    def drag_path(self, points, release=True):
+        """Press at points[0], move through the rest. A point may carry a 3rd
+        element: seconds to rest there without moving (Gecko sends no dragover
+        while the pointer rests, which is what the autoscroll timer is for)."""
+        x0, y0 = points[0][:2]
+        self.xdo('mousemove', round(x0), round(y0))
+        time.sleep(0.2)
+        self.xdo('mousedown', 1)
+        time.sleep(0.2)
+        for p in points[1:]:
+            self.xdo('mousemove', round(p[0]), round(p[1]))
+            time.sleep(p[2] if len(p) > 2 else 0.05)
+        if release:
+            time.sleep(0.3)
+            self.xdo('mouseup', 1)
+            time.sleep(1.2)
+
+    def glide(self, a, b, steps=12):
+        """Intermediate points from a to b (b included, a excluded)."""
+        return [(a[0] + (b[0] - a[0]) * k / steps, a[1] + (b[1] - a[1]) * k / steps)
+                for k in range(1, steps + 1)]
+
+    def bottom_row_drop(self, aid, desc, yfrac, pair=False, dip=False, scrollbar=False):
+        """From the top of the list, drag tab 3 (with tab 4 if pair) onto the
+        left part of a tab in the bottom visible row, at yfrac of its height
+        from its centre, while rows are hidden below. It must land there, and
+        the list must not scroll. With dip, the path first touches the bottom
+        scroll band for ~150 ms, shorter than the dwell. With scrollbar, also
+        check the list's scrollbar is hidden during the drag and back after."""
+        self.select_tabs(1)
+        self.select_tabs(3, pair)
+        s0 = self.strip()
+        last_row = self.visible_rows(s0)[-1]
+        dst = last_row[len(last_row) // 2]
+        order0 = self.tab_order()
+        src, tgt = self.tab_rect(3), self.tab_rect(dst)
+        a = (src['sx'], src['sy'])
+        b = (tgt['sx'] - tgt['w'] / 4, tgt['sy'] + yfrac * tgt['h'])
+        path = [a]
+        if dip:
+            band = (b[0], s0['isy'] + s0['bottom'] - 3)
+            path += self.glide(a, band) + [band, band] + self.glide(band, b, 6)
+        else:
+            path += self.glide(a, b, 16)
+        self.drag_path(path, release=False)
+        time.sleep(0.3)
+        mid = self.strip()
+        at_release = mid['scrollTop']
+        self.xdo('mouseup', 1)
+        time.sleep(1.2)
+        after = self.strip()
+        order1 = self.tab_order()
+        a_i = order1.index(order0[3])
+        b_i = order1.index(order0[4])
+        ok = (abs(a_i - dst) <= 2 and at_release == s0['scrollTop']
+              and (not pair or b_i == a_i + 1))
+        self.check(aid, desc, ok,
+                   detail=f'tab3 -> {a_i}' + (f', tab4 -> {b_i}' if pair else '')
+                          + f'; target {dst}; scrollTop {s0["scrollTop"]} -> {at_release} '
+                          f'at release; rows {s0["rowTops"]}, strip bottom {s0["bottom"]}')
+        if scrollbar:
+            # Gecko drag-scrolls only containers that show a scrollbar
+            self.check('O4d-scrollbar-hidden-in-drag',
+                       "the tab list's scrollbar is hidden while a drag is over it",
+                       mid['dragging'] and mid['scrollbarWidth'] == 'none',
+                       detail=f'before: {s0["scrollbarWidth"]}, during: '
+                              f'{mid["scrollbarWidth"]} (attr {mid["dragging"]})')
+            self.check('O4e-scrollbar-back', 'the scrollbar comes back when the drag ends',
+                       not after['dragging'] and after['scrollbarWidth'] == s0['scrollbarWidth'],
+                       detail=f'before: {s0["scrollbarWidth"]}, after: {after["scrollbarWidth"]} '
+                              f'(attr {after["dragging"]})')
+            # Classic (non-overlay) scrollbars take width, so hiding one could
+            # re-wrap the rows mid-drag; overlay scrollbars (the default on
+            # Linux, Windows 11 and macOS) take none.
+            self.check('O4f-no-layout-shift', 'hiding the scrollbar does not change the row width',
+                       mid['clientWidth'] == s0['clientWidth'], hard=False,
+                       detail=f'clientWidth {s0["clientWidth"]} -> {mid["clientWidth"]}')
+        self.select_tabs(1)
+
+    def overflow_test(self, settings):
+        max_rows = settings.get('maxTabRows', 2)
+        urls = [f'http://127.0.0.1:{self.args.server_port}/site/{i}/' for i in range(12, 32)]
+        self.chrome("""
+            let win = Services.wm.getMostRecentWindow('navigator:browser');
+            for (let u of arguments[0]) win.gBrowser.addTab(u, {
+              triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+        """, [urls])
+        time.sleep(5)
+        self.select_tabs(1)
+
+        # O1: rows beyond maxTabRows scroll; exactly maxTabRows rows show
+        s = self.strip()
+        vis_rows = self.visible_rows(s)
+        self.check('O1-overflow',
+                   f'{s["n"]} tabs: more rows than maxTabRows={max_rows}, {max_rows} visible',
+                   len(s['rowTops']) > max_rows and s['scrollHeight'] > s['clientHeight']
+                   and len(vis_rows) == max_rows
+                   and abs(s['clientHeight'] - max_rows * s['pitch']) <= 4,
+                   detail=json.dumps(s))
+        self.shot('overflow-rows.png')
+
+        # O2: selecting a tab in a hidden row scrolls it into view, row-snapped
+        last = s['n'] - 1
+        self.select_tabs(last)
+        s2 = self.strip()
+        r = self.tab_rect(last)
+        pitch = s2['pitch'] or 1
+        snapped = abs(s2['scrollTop'] / pitch - round(s2['scrollTop'] / pitch)) < 0.05
+        self.check('O2-select-into-view',
+                   'selecting the last (hidden) tab scrolls it into view, on a row boundary',
+                   s2['scrollTop'] > 0 and snapped and r['y'] >= s2['top'] - 1
+                   and r['y'] + r['h'] <= s2['bottom'] + 1,
+                   detail=f'tab={r} strip={s2}')
+        self.select_tabs(1)
+        s3 = self.strip()
+        self.check('O2b-select-back', 'selecting the first tab scrolls back to the top',
+                   s3['scrollTop'] == 0, detail=json.dumps(s3))
+
+        # O3: the wheel scrolls the rows and does not switch tabs
+        r = self.tab_rect(2)
+        self.xdo('mousemove', round(r['sx']), round(r['sy']))
+        time.sleep(0.3)
+        self.xdo('click', 5)
+        time.sleep(1.2)
+        down = self.strip()
+        self.xdo('click', 4)
+        time.sleep(1.2)
+        up = self.strip()
+        self.check('O3-wheel', 'wheel scrolls the tab rows down and back; selection unchanged',
+                   down['scrollTop'] > s3['scrollTop'] and up['scrollTop'] < down['scrollTop']
+                   and s3['selected'] == down['selected'] == up['selected'],
+                   detail=f'scrollTop {s3["scrollTop"]} -> {down["scrollTop"]} -> '
+                          f'{up["scrollTop"]}; selected {s3["selected"]},{down["selected"]},'
+                          f'{up["selected"]}')
+
+        if self.args.drag:
+            # O4: drops on the bottom visible row stay there (the autoscroll
+            # band used to cover its whole lower half, with no delay)
+            self.bottom_row_drop('O4-drop-bottom-row',
+                                 'drop on the centre of the bottom visible row lands there', 0.0,
+                                 scrollbar=True)
+            self.bottom_row_drop('O4b-drop-bottom-row-low',
+                                 'drop on the lower part of the bottom visible row lands there',
+                                 0.25)
+            self.bottom_row_drop('O4c-band-passthrough',
+                                 'brushing the scroll band on the way does not scroll', 0.0,
+                                 dip=True)
+            self.bottom_row_drop('O5-multiselect-drag',
+                                 'two selected tabs dropped on the bottom row move together',
+                                 0.0, pair=True)
+
+            # O6: resting in the bottom band scrolls into hidden rows, and a
+            # drop there lands in a row that was hidden when the drag began
+            self.select_tabs(1)
+            s0 = self.strip()
+            last_vis = max(i for i, _ in s0['visible'])
+            order0 = self.tab_order()
+            src = self.tab_rect(2)
+            a = (src['sx'], src['sy'])
+            band = (src['sx'], s0['isy'] + s0['bottom'] - 3)
+            self.drag_path([a] + self.glide(a, band) + [(band[0], band[1], 1.5)],
+                           release=False)
+            rested = self.strip()['scrollTop']
+            drop = (s0['isx'] + s0['left'] + 3 * 50 + 8,
+                    s0['isy'] + s0['bottom'] - s0['pitch'] * 0.75)
+            for p in self.glide(band, drop, 4):
+                self.xdo('mousemove', round(p[0]), round(p[1]))
+                time.sleep(0.05)
+            time.sleep(0.3)
+            self.xdo('mouseup', 1)
+            time.sleep(1.2)
+            order1 = self.tab_order()
+            new_i = order1.index(order0[2])
+            pitch = s0['pitch'] or 1
+            self.check('O6-autoscroll-down',
+                       'resting in the bottom band scrolls whole rows; the drop lands in a '
+                       'formerly hidden row',
+                       rested >= pitch - 1 and abs(rested / pitch - round(rested / pitch)) < 0.05
+                       and new_i > last_vis and len(order1) == len(order0),
+                       detail=f'scrollTop 0 -> {rested} after 1.5 s at rest (pitch {pitch}); '
+                              f'tab 2 -> {new_i}, last visible before {last_vis}')
+            self.shot('overflow-autoscroll.png')
+
+            # O6b: the same upwards, from the bottom of the list
+            self.select_tabs(len(order1) - 1)
+            s0 = self.strip()
+            first_vis = min(i for i, _ in s0['visible'])
+            last_row = self.visible_rows(s0)[-1]
+            src_i = last_row[len(last_row) // 2]
+            order0 = self.tab_order()
+            src = self.tab_rect(src_i)
+            a = (src['sx'], src['sy'])
+            band = (src['sx'], s0['isy'] + s0['top'] + 3)
+            self.drag_path([a] + self.glide(a, band) + [(band[0], band[1], 1.5)],
+                           release=False)
+            rested = self.strip()['scrollTop']
+            drop = (s0['isx'] + s0['left'] + 3 * 50 + 8, s0['isy'] + s0['top'] + s0['pitch'] / 2)
+            for p in self.glide(band, drop, 4):
+                self.xdo('mousemove', round(p[0]), round(p[1]))
+                time.sleep(0.05)
+            time.sleep(0.3)
+            self.xdo('mouseup', 1)
+            time.sleep(1.2)
+            order1 = self.tab_order()
+            new_i = order1.index(order0[src_i])
+            self.check('O6b-autoscroll-up',
+                       'resting in the top band scrolls up; the drop lands in a formerly '
+                       'hidden row',
+                       rested <= s0['scrollTop'] - pitch + 1 and new_i < first_vis,
+                       detail=f'scrollTop {s0["scrollTop"]} -> {rested} after 1.5 s at rest; '
+                              f'tab {src_i} -> {new_i}, first visible before {first_vis}')
+
+            # O7: a link dragged from a page onto the bottom row opens there
+            link = f'http://127.0.0.1:{self.args.server_port}/site/99/'
+            page = ('data:text/html,<a href="%s" style="position:fixed;inset:0;display:block;'
+                    'font-size:80px;background:%%23ddf">LINK</a>' % link)
+            self.chrome("""
+                let win = Services.wm.getMostRecentWindow('navigator:browser');
+                win.gBrowser.selectedTab = win.gBrowser.addTab(arguments[0], {
+                  triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+            """, [page])
+            time.sleep(2.5)
+            order0 = self.tab_order()
+            s0 = self.strip()
+            box = self.chrome("""
+                let win = Services.wm.getMostRecentWindow('navigator:browser');
+                let r = win.gBrowser.selectedBrowser.getBoundingClientRect();
+                return [win.mozInnerScreenX + r.x + r.width / 2,
+                        win.mozInnerScreenY + r.y + r.height / 2];
+            """)
+            row = [i for i in self.visible_rows(s0)[-1] if i != s0['selected']]
+            dst = row[len(row) // 2]
+            tgt = self.tab_rect(dst)
+            b = (tgt['sx'] - tgt['w'] * 0.4, tgt['sy'])
+            self.drag_path([box] + self.glide(box, b, 24))
+            time.sleep(1)
+            order1 = self.tab_order()
+            idx = order1.index(link) if link in order1 else -1
+            self.check('O7-link-drop', 'a link dropped between bottom-row tabs opens there',
+                       len(order1) == len(order0) + 1 and idx != -1 and abs(idx - dst) <= 1,
+                       detail=f'new tab at {idx}, target {dst}, '
+                              f'count {len(order0)} -> {len(order1)}')
+
+        # O8: disabling takes every hook out; enabling puts them back
+        before = self.chrome(PATCH_STATE)
+        res = self.chrome_async(ADDON_TOGGLE, [False, ADDON_ID])
+        time.sleep(2)
+        off = self.chrome(PATCH_STATE)
+        self.check('O8-disable', 'disabling the add-on removes every hook and the multi-row layout',
+                   res.get('ok') and not off['dndPatched'] and not off['dropIndexIsPaxmod']
+                   and not off['selectPatched'] and not off['dragScroll'] and off['rows'] == 1,
+                   detail=f'before={before} toggle={res} after={off}')
+        self.shot('overflow-disabled.png')
+        res = self.chrome_async(ADDON_TOGGLE, [True, ADDON_ID])
+        time.sleep(4)
+        on = self.chrome(PATCH_STATE)
+        self.check('O8b-reenable', 'enabling it again restores the hooks, wrapping and tab size',
+                   res.get('ok') and on['dndPatched'] and on['dropIndexIsPaxmod']
+                   and on['selectPatched'] and on['dragScroll'] and on['part'] == 'items-wrapper'
+                   and on['rows'] > max_rows and on['lastTab'] == before['lastTab'],
+                   detail=f'toggle={res} state={on} before={before}')
+        if self.args.drag:
+            self.select_tabs(1)
+            self.drag_reorder_test('O8c-drag-after-reenable',
+                                   'same-row drag reorder after re-enabling', 2, 6, hard=True)
+
     def phase2(self):
         settings = json.loads(Path(self.args.settings).read_text())
         self.connect()
@@ -893,6 +1249,13 @@ class Driver:
             except Exception as e:  # noqa: BLE001
                 self.check('G-infra', 'tab group test block', False, detail=repr(e))
 
+        # Last: it adds tabs, reorders them, and disables/enables the add-on.
+        if self.args.overflow:
+            try:
+                self.overflow_test(settings)
+            except Exception as e:  # noqa: BLE001
+                self.check('O-infra', 'overflow test block', False, detail=repr(e))
+
         self.shot('phase2-final.png')
         ok = self.write_result(2, diag)
         return 0 if ok else 1
@@ -907,6 +1270,7 @@ def main():
     ap.add_argument('--tabs', type=int, default=12)
     ap.add_argument('--drag', action='store_true')
     ap.add_argument('--groups', action='store_true')
+    ap.add_argument('--overflow', action='store_true')
     ap.add_argument('--port', type=int, default=2828)
     ap.add_argument('--server-port', type=int, default=8017)
     args = ap.parse_args()

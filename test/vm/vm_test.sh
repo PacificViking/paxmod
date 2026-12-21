@@ -2,7 +2,8 @@
 # VM-side test orchestrator. Runs as the unprivileged user INSIDE the test VM.
 # Invoked by test/vm/run.sh over ssh; can also be run manually on the VM:
 #
-#   bash ~/paxmod/test/vm/vm_test.sh [--tabs N] [--drag] [--keep-browser] [--update-nightly]
+#   bash ~/paxmod/test/vm/vm_test.sh [--tabs N] [--drag] [--groups] [--overflow]
+#                                    [--keep-browser] [--update-nightly]
 #
 set -uo pipefail
 
@@ -22,13 +23,14 @@ PY=/opt/paxtest/venv/bin/python
 # NOTE: not named GROUPS -- that is a bash special variable holding the
 # caller's group IDs. Assignments to it are silently ignored, so ((GROUPS))
 # tested the primary GID and tab groups were enabled on *every* run.
-TABS=12 DRAG=0 KEEP=0 UPDATE=0 TAB_GROUPS=0
+TABS=12 DRAG=0 KEEP=0 UPDATE=0 TAB_GROUPS=0 OVERFLOW=0
 while [[ $# -gt 0 ]]; do case "$1" in
     --tabs) TABS=$2; shift 2;;
     --drag) DRAG=1; shift;;
     --keep-browser) KEEP=1; shift;;
     --update-nightly) UPDATE=1; shift;;
     --groups) TAB_GROUPS=1; shift;;
+    --overflow) OVERFLOW=1; shift;;
     *) echo "unknown flag: $1" >&2; exit 2;;
 esac; done
 
@@ -165,6 +167,7 @@ kill_ff
 EXTRA=()
 ((DRAG)) && EXTRA+=(--drag)
 ((TAB_GROUPS)) && EXTRA+=(--groups)
+((OVERFLOW)) && EXTRA+=(--overflow)
 launch_ff 2
 "$PY" "$REPO/test/vm/driver.py" --phase 2 --xpi "$OUT/paxmod.xpi" --out "$OUT" \
     --settings "$REPO/test/vm/desired-settings.json" --tabs "$TABS" "${EXTRA[@]}"

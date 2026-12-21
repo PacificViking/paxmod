@@ -2,7 +2,8 @@
 # Host-side driver for the paxmod VM test loop. The single command of the
 # edit -> test -> inspect iteration:
 #
-#   test/vm/run.sh [--tabs N] [--drag] [--keep-browser] [--update-nightly]
+#   test/vm/run.sh [--tabs N] [--drag] [--groups] [--overflow] [--keep-browser]
+#                  [--update-nightly]
 #   test/vm/run.sh --provision      # (re-)provision the VM software stack
 #
 # Prerequisites: the boxman `paxmod` project is up (boxman up), so that

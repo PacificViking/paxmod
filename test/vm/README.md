@@ -18,6 +18,7 @@ test/vm/run.sh --provision
 
 ```sh
 test/vm/run.sh --drag          # full run incl. drag-and-drop tests
+test/vm/run.sh --drag --groups --overflow   # everything (what a new Nightly gets)
 test/vm/run.sh                 # layout/colors/settings only (faster)
 test/vm/run.sh --update-nightly --drag   # upgrade Nightly first, then test
 test/vm/run.sh --keep-browser  # leave firefox running for hands-on inspection
@@ -61,3 +62,10 @@ Combine with `--keep-browser` to dogfood drag-and-drop by hand.
     test tabs in a 520px-wide window (12 tabs x 50px -> exactly 2 rows), assert
     geometry/colors, optionally run xdotool drag tests (reorder same-row,
     cross-row, pinned, and dragging a tab into a second window).
+  - `--groups` adds a real tab group (layout, drag, one-row group labels).
+  - `--overflow`, last, adds 20 tabs so there are more rows than
+    `maxTabRows` shows: the hidden rows scroll (wheel, selecting a hidden
+    tab), drops on the bottom visible row stay there, resting a dragged tab
+    at the top or bottom edge scrolls row by row, two selected tabs drag
+    together, a link dragged from a page opens where dropped, and disabling
+    then re-enabling the add-on removes and restores every hook.
