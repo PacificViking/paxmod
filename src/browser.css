@@ -180,8 +180,9 @@
 }
 
 /* Firefox 156 on Linux renders the dragged tab's preview into a XUL panel
- * (.dragfeedback-tab, created in drag-and-drop.js) that follows the pointer,
- * because Linux has no updateDragImage. That panel is 160x90 and lands right
+ * (.dragfeedback-tab, created in drag-and-drop.js -- drag-and-drop.mjs from
+ * 164) that follows the pointer, because Linux has no updateDragImage. That
+ * panel is 160x90 and lands right
  * where the second tab row is, so it -- not the tab under it -- becomes the
  * dragover target: handle_dragover never runs, nothing calls preventDefault,
  * the drop event is never dispatched, and handle_dragend then takes its detach

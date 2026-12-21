@@ -46,6 +46,32 @@ function unload() {
   }
 }
 
+// The prototype of this window's TabDragAndDrop class, or null. Up to Nightly
+// 160 drag-and-drop.js was a plain script that assigned window.TabDragAndDrop.
+// From 164 it is the ES module drag-and-drop.mjs, whose class is imported by
+// tabs.mjs and never reaches the window; the one handle left is the instance
+// the tab strip creates for itself, tabbrowser-tabs.tabDragAndDrop (present
+// in both). Ask the instance first, so one code path serves old and new.
+function dragAndDropProto(win) {
+  let tabsEl = win.document.getElementById('tabbrowser-tabs')
+  let dnd = tabsEl && tabsEl.tabDragAndDrop
+  if (dnd) {
+    return Object.getPrototypeOf(dnd)
+  }
+  return win.TabDragAndDrop ? win.TabDragAndDrop.prototype : null
+}
+
+// The live state object of the drag of `item` (dropElement, dropBefore,
+// movingTabs, ...), which the native drop reads back. Up to 160 it hung off
+// the dragged item as item._dragData; 164 moved it into a private WeakMap of
+// TabDragAndDrop and exposes it only through getDragData(item).
+function dragDataOf(dnd, item) {
+  if (typeof dnd.getDragData == 'function') {
+    return dnd.getDragData(item)
+  }
+  return item._dragData
+}
+
 // Multi-row replacement for TabDragAndDrop._getDropIndex: pick the insertion
 // point by row (screenY) first, then by horizontal middle within the row.
 // Indexes are elementIndex values (they span the pinned container, tab group
@@ -167,7 +193,7 @@ function patch(win) {
   // handle_drop computes the index from the element under the cursor (row
   // agnostic), moves/adopts tabs (also from other windows), and knows about
   // pinned tabs and tab groups. We only fix the geometry:
-  let dndProto = win.TabDragAndDrop && win.TabDragAndDrop.prototype
+  let dndProto = dragAndDropProto(win)
   if (dndProto) {
     if (!dndProto._getDropIndex_orig) {
       patchMethod(dndProto, '_getDropIndex', function(event) {
@@ -182,8 +208,9 @@ function patch(win) {
       // which turns into a mess when the tabs wrap. Instead of transforming
       // tabs, just show the native drop indicator at the 2D insertion point.
       // IMPORTANT: the native same-window drop path doesn't recompute the
-      // index; it reads draggedTab._dragData.dropElement/dropBefore, which
-      // the native _animateTabMove maintains -- so we must maintain them too.
+      // index; it reads dropElement/dropBefore from the drag's state object
+      // (see dragDataOf), which the native _animateTabMove maintains -- so we
+      // must maintain them too.
       patchMethod(dndProto, '_animateTabMove', function(event) {
         let items = this._tabbrowserTabs.dragAndDropElements
         let ind = this._tabDropIndicator
@@ -194,7 +221,7 @@ function patch(win) {
 
         let draggedTab = event.dataTransfer.mozGetDataAt(
           'application/x-moz-tabbrowser-tab', 0)
-        let dragData = draggedTab && draggedTab._dragData
+        let dragData = draggedTab && dragDataOf(this, draggedTab)
         if (dragData) {
           // Find the insertion element, skipping the elements being dragged.
           let movingSet = new Set(dragData.movingTabs || [draggedTab])
@@ -344,7 +371,7 @@ function unpatch(win) {
     delete proto[name + '_orig']
   }
   unpatchMethod(tabsProto, '_handleTabSelect')
-  let dndProto = win.TabDragAndDrop && win.TabDragAndDrop.prototype
+  let dndProto = dragAndDropProto(win)
   if (dndProto && dndProto._getDropIndex_orig) {
     unpatchMethod(dndProto, '_getDropIndex')
     unpatchMethod(dndProto, '_animateTabMove')
