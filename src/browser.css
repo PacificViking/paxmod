@@ -215,6 +215,16 @@
     scroll-snap-type: y mandatory !important;
 }
 
+/* While a drag is over the tab list (attribute set by the API experiment).
+ * Gecko scrolls any scroll container that shows a scrollbar by 20px on every
+ * dragover within 20 device px of its edge, which covers most of the top and
+ * bottom visible rows: tabs dropped there landed rows away. It leaves
+ * containers without a scrollbar alone; Paxmod's own edge-band autoscroll
+ * takes over. */
+#tabbrowser-tabs[paxmod-dragging] {
+    scrollbar-width: none !important;
+}
+
 #pinned-tabs-container,
 #tabbrowser-arrowscrollbox {
     display: contents !important;

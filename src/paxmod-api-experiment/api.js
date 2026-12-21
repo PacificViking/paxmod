@@ -161,6 +161,141 @@ function snapRowScroll(tabsEl) {
   }
 }
 
+// Scrolling the wrapped tab list during a drag.
+//
+// Gecko itself scrolls any scroll container that shows a scrollbar by 20px on
+// every dragover within 20 device px of its edge. On the wrapped list that edge
+// covers most of the top and bottom visible rows (29px each by default), and
+// dragover arrives every ~50ms while the pointer moves: a tab dropped on the
+// centre of the bottom visible row, with rows hidden below, scrolled the list
+// to its end and landed two rows further down. Gecko skips containers without
+// a scrollbar (measured: no scroll at all with scrollbar-width: none), so the
+// list's scrollbar is hidden while a drag is over it -- browser.css keys that
+// on [paxmod-dragging] -- and comes back when the drag ends.
+//
+// In its place: resting the pointer in a thin band at the top or bottom edge
+// of the list scrolls it one row at a time, after a short dwell. The band
+// reaches a little past the edge, so overshooting onto the toolbar below still
+// scrolls. The steps run off a timer rather than off dragover, because Gecko
+// sends no dragover while the pointer rests (measured on Linux: none in 2 s at
+// rest, one per ~54 ms in motion). Motion outside the band, a drop, the end of
+// the drag, or reaching the end of the list stops it; each step also checks
+// that a drag is still in progress, for drags that end in another window.
+var DRAG_SCROLL_BAND = 8      // px inside the edge of the list
+var DRAG_SCROLL_OUTSIDE = 16  // px past the edge that still count
+var DRAG_SCROLL_DWELL = 400   // ms resting in the band before the first step
+var DRAG_SCROLL_STEP = 200    // ms between steps
+var DRAGGING_ATTR = 'paxmod-dragging'
+
+var dragService = Cc['@mozilla.org/widget/dragservice;1'].getService(Ci.nsIDragService)
+
+function dragAutoScroll(win, tabsEl) {
+  let dir = 0
+  let since = 0
+  let timer = null
+  let watchdog = null
+
+  function stop() {
+    dir = 0
+    if (timer !== null) {
+      win.clearInterval(timer)
+      timer = null
+    }
+  }
+
+  // A drag is over the list: hide its scrollbar, and flush layout right away
+  // so that Gecko's own drag scroll, which runs after the listeners of this
+  // very dragover, already finds no scrollbar.
+  function begin() {
+    if (tabsEl.hasAttribute(DRAGGING_ATTR)) {
+      return
+    }
+    tabsEl.setAttribute(DRAGGING_ATTR, 'true')
+    tabsEl.getBoundingClientRect()
+    watchdog = win.setInterval(() => {
+      if (!dragging()) {
+        end()
+      }
+    }, 500)
+  }
+
+  function end() {
+    stop()
+    if (watchdog !== null) {
+      win.clearInterval(watchdog)
+      watchdog = null
+    }
+    tabsEl.removeAttribute(DRAGGING_ATTR)
+  }
+
+  function dragging() {
+    try {
+      return !!dragService.getCurrentSession(win)
+    } catch (e) {
+      // Cannot tell: rely on drop/dragend and the end of the list.
+      return true
+    }
+  }
+
+  function tick() {
+    if (!dragging()) {
+      stop()
+      return
+    }
+    if (Date.now() - since < DRAG_SCROLL_DWELL) {
+      return
+    }
+    let before = tabsEl.scrollTop
+    let rowH = rowPitch(tabsEl)
+    if (rowH) {
+      tabsEl.scrollTop = before + dir * rowH
+    }
+    if (tabsEl.scrollTop == before) {
+      // At the end of the list, or nothing to scroll.
+      stop()
+    }
+  }
+
+  function bandDirection(event) {
+    let rect = tabsEl.getBoundingClientRect()
+    let x = event.clientX
+    let y = event.clientY
+    if (x < rect.left || x > rect.right ||
+        y < rect.top - DRAG_SCROLL_OUTSIDE || y > rect.bottom + DRAG_SCROLL_OUTSIDE) {
+      return 0
+    }
+    begin()
+    if ((y >= rect.top + DRAG_SCROLL_BAND && y <= rect.bottom - DRAG_SCROLL_BAND) ||
+        tabsEl.scrollHeight <= tabsEl.clientHeight) {
+      return 0
+    }
+    // Never more than a quarter row, so most of the edge row stays a target.
+    let band = Math.min(DRAG_SCROLL_BAND, rowPitch(tabsEl) / 4)
+    if (y < rect.top + band) {
+      return -1
+    }
+    if (y > rect.bottom - band) {
+      return 1
+    }
+    return 0
+  }
+
+  function onOver(event) {
+    let d = bandDirection(event)
+    if (d == dir) {
+      return
+    }
+    stop()
+    if (d) {
+      dir = d
+      since = Date.now()
+      timer = win.setInterval(tick, DRAG_SCROLL_STEP)
+    }
+  }
+
+  return { onOver, end }
+}
+
 function patch(win) {
   try {
     var tabsProto = win.customElements.get('tabbrowser-tabs').prototype
@@ -283,33 +418,15 @@ function patch(win) {
   // Native drag autoscroll only runs through the arrowscrollbox's scroll
   // buttons, and only while it reports itself overflowing -- neither is ever
   // true in the wrapped layout. Without this you cannot drag a tab into a row
-  // that maxTabRows has scrolled out of view. Step one row at a time, rate
-  // limited, when the cursor nears the top or bottom edge of the list.
+  // that maxTabRows has scrolled out of view. See dragAutoScroll.
   if (tabsEl) {
-    let lastStep = 0
-    tabsEl._paxmodDragScroll = function(event) {
-      if (tabsEl.scrollHeight <= tabsEl.clientHeight) {
-        return
-      }
-      let now = Date.now()
-      if (now - lastStep < 120) {
-        return
-      }
-      let rect = tabsEl.getBoundingClientRect()
-      let rowH = rowPitch(tabsEl)
-      if (!rowH) {
-        return
-      }
-      if (event.clientY < rect.top + rowH / 2) {
-        tabsEl.scrollTop -= rowH
-      } else if (event.clientY > rect.bottom - rowH / 2) {
-        tabsEl.scrollTop += rowH
-      } else {
-        return
-      }
-      lastStep = now
-    }
-    tabsEl.addEventListener('dragover', tabsEl._paxmodDragScroll, true)
+    let scroller = dragAutoScroll(win, tabsEl)
+    tabsEl._paxmodDragScroll = scroller
+    // On the window, not the strip: motion anywhere outside the scroll band
+    // must stop a scroll that is running off its timer.
+    win.addEventListener('dragover', scroller.onOver, true)
+    win.addEventListener('drop', scroller.end, true)
+    win.addEventListener('dragend', scroller.end, true)
   }
 
   // Make sure the arrowscrollbox doesn't swallow mouse wheel events, so they
@@ -380,7 +497,11 @@ function unpatch(win) {
   let tabsEl = win.document.getElementById('tabbrowser-tabs')
   let arrowscrollbox = win.document.querySelector('#tabbrowser-arrowscrollbox')
   if (tabsEl && tabsEl._paxmodDragScroll) {
-    tabsEl.removeEventListener('dragover', tabsEl._paxmodDragScroll, true)
+    let scroller = tabsEl._paxmodDragScroll
+    scroller.end()
+    win.removeEventListener('dragover', scroller.onOver, true)
+    win.removeEventListener('drop', scroller.end, true)
+    win.removeEventListener('dragend', scroller.end, true)
     delete tabsEl._paxmodDragScroll
   }
   if (arrowscrollbox && tabsEl) {
